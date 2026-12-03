@@ -347,8 +347,32 @@ async function adminApi(request, env, url) {
     }
     return json({ok:true,id,unread_count:notifications.filter(item=>!item.read).length});
   }
+  if (path==="/api/admin/finance/expenses" && method==="POST") {
+    if (!["super_admin","finance"].includes(user.role||"super_admin")) return json({error:"Only Finance or Super Admin can record expenditure."},403);
+    await D.prepare("CREATE TABLE IF NOT EXISTS finance_expenses (id TEXT PRIMARY KEY, amount_cents INTEGER NOT NULL, currency TEXT NOT NULL, purpose TEXT NOT NULL, programme TEXT NOT NULL, recipient TEXT, payment_method TEXT NOT NULL, reference TEXT, expense_date TEXT NOT NULL, entered_by TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)").run();
+    const body=await request.json().catch(()=>({}));
+    const amount=Number(body.amount), purpose=String(body.purpose||"").trim(), programme=String(body.programme||"").trim();
+    const currency=String(body.currency||"USD").toUpperCase(), method=String(body.payment_method||"").trim(), date=String(body.expense_date||"").trim();
+    if(!Number.isFinite(amount)||amount<=0||amount>100000000||!purpose||purpose.length>1000||!programme||programme.length>120||!method||method.length>80||!/^\d{4}-\d{2}-\d{2}$/.test(date)||!["USD","KES","EUR","GBP"].includes(currency)) return json({error:"Enter a valid amount, purpose, programme, payment method, date and supported currency."},400);
+    const id=crypto.randomUUID();
+    await D.prepare("INSERT INTO finance_expenses(id,amount_cents,currency,purpose,programme,recipient,payment_method,reference,expense_date,entered_by) VALUES(?,?,?,?,?,?,?,?,?,?)").bind(id,Math.round(amount*100),currency,purpose,programme,String(body.recipient||"").slice(0,180),method,String(body.reference||"").slice(0,180),date,user.email).run();
+    await audit(env,user.email,"finance.expense.recorded",currency+" "+amount.toFixed(2)+" · "+programme+" · "+purpose.slice(0,180));
+    return json({ok:true,id});
+  }
+  if (path==="/api/admin/finance" && method==="GET") {
+    if (!["super_admin","finance"].includes(user.role||"super_admin")) return json({error:"Only Finance or Super Admin can access financial records."},403);
+    await D.prepare("CREATE TABLE IF NOT EXISTS stripe_payouts (id TEXT PRIMARY KEY, amount_cents INTEGER NOT NULL DEFAULT 0, currency TEXT NOT NULL, status TEXT NOT NULL, arrival_date TEXT, destination TEXT, failure_code TEXT, failure_message TEXT, stripe_event_id TEXT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)").run();
+    await D.prepare("CREATE TABLE IF NOT EXISTS finance_expenses (id TEXT PRIMARY KEY, amount_cents INTEGER NOT NULL, currency TEXT NOT NULL, purpose TEXT NOT NULL, programme TEXT NOT NULL, recipient TEXT, payment_method TEXT NOT NULL, reference TEXT, expense_date TEXT NOT NULL, entered_by TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)").run();
+    const [payouts,expenses]=await Promise.all([
+      D.prepare("SELECT * FROM stripe_payouts ORDER BY created_at DESC LIMIT 500").all(),
+      D.prepare("SELECT * FROM finance_expenses ORDER BY expense_date DESC,created_at DESC LIMIT 500").all()
+    ]);
+    return json({payouts:payouts.results||[],expenses:expenses.results||[]});
+  }
   if (path==="/api/admin/data" && method==="GET") {
     const role=user.role||"super_admin";
+    await D.prepare("CREATE TABLE IF NOT EXISTS stripe_payouts (id TEXT PRIMARY KEY, amount_cents INTEGER NOT NULL DEFAULT 0, currency TEXT NOT NULL, status TEXT NOT NULL, arrival_date TEXT, destination TEXT, failure_code TEXT, failure_message TEXT, stripe_event_id TEXT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)").run();
+    await D.prepare("CREATE TABLE IF NOT EXISTS finance_expenses (id TEXT PRIMARY KEY, amount_cents INTEGER NOT NULL, currency TEXT NOT NULL, purpose TEXT NOT NULL, programme TEXT NOT NULL, recipient TEXT, payment_method TEXT NOT NULL, reference TEXT, expense_date TEXT NOT NULL, entered_by TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)").run();
     const [enquiries,donations,admins,rows,auditRows,enquiryCount,donationCount,adminCount]=await Promise.all([
       ["super_admin","editor"].includes(role) ? D.prepare("SELECT * FROM enquiries ORDER BY created_at DESC LIMIT 300").all() : Promise.resolve({results:[]}),
       ["super_admin","finance"].includes(role) ? D.prepare("SELECT * FROM donations ORDER BY created_at DESC LIMIT 300").all() : Promise.resolve({results:[]}),
@@ -831,6 +855,15 @@ export default {
         if (session?.id && session.payment_status==="paid") {
           await env.GDOF_DB.prepare("INSERT OR IGNORE INTO donations(id,stripe_session_id,donor_email,amount_cents,currency,payment_status) VALUES(?,?,?,?,?,?)")
             .bind(crypto.randomUUID(),session.id,session.customer_details?.email||session.customer_email||null,Number(session.amount_total||0),String(session.currency||"usd"),session.payment_status).run();
+        }
+      }
+      if (["payout.created","payout.updated","payout.paid","payout.failed","payout.canceled"].includes(event.type)) {
+        const payout=event.data?.object;
+        if(payout?.id) {
+          await env.GDOF_DB.prepare("CREATE TABLE IF NOT EXISTS stripe_payouts (id TEXT PRIMARY KEY, amount_cents INTEGER NOT NULL DEFAULT 0, currency TEXT NOT NULL, status TEXT NOT NULL, arrival_date TEXT, destination TEXT, failure_code TEXT, failure_message TEXT, stripe_event_id TEXT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)").run();
+          const status=event.type==="payout.paid"?"paid":event.type==="payout.failed"?"failed":event.type==="payout.canceled"?"canceled":String(payout.status||"pending");
+          await env.GDOF_DB.prepare("INSERT INTO stripe_payouts(id,amount_cents,currency,status,arrival_date,destination,failure_code,failure_message,stripe_event_id) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET amount_cents=excluded.amount_cents,currency=excluded.currency,status=excluded.status,arrival_date=excluded.arrival_date,destination=excluded.destination,failure_code=excluded.failure_code,failure_message=excluded.failure_message,stripe_event_id=excluded.stripe_event_id,updated_at=CURRENT_TIMESTAMP")
+            .bind(payout.id,Number(payout.amount||0),String(payout.currency||"usd"),status,payout.arrival_date?new Date(payout.arrival_date*1000).toISOString():null,payout.destination||null,payout.failure_code||null,payout.failure_message||null,event.id||null).run();
         }
       }
       return json({received:true});
