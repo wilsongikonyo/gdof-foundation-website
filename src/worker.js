@@ -773,9 +773,83 @@ published:false,
   }
   return json({error:"Admin endpoint not found."},404);
 }
+
+function secureTokenEqual(a, b) {
+  const left = enc.encode(String(a || ""));
+  const right = enc.encode(String(b || ""));
+  if (left.length !== right.length) return false;
+  let diff = 0;
+  for (let i = 0; i < left.length; i++) diff |= left[i] ^ right[i];
+  return diff === 0;
+}
+
+async function receiveStoryEngineStory(request, env) {
+  if (!env.GDOF_STORY_ENGINE_API_KEY) return json({ error: "Story Engine integration is not configured." }, 503);
+  const supplied = request.headers.get("x-api-key") || "";
+  if (!secureTokenEqual(supplied, env.GDOF_STORY_ENGINE_API_KEY)) return json({ error: "Invalid API key." }, 401);
+  if (request.method !== "POST") return json({ error: "Method not allowed." }, 405, { Allow: "POST" });
+  const contentLength = Number(request.headers.get("content-length") || 0);
+  if (contentLength > 150000) return json({ error: "Story payload is too large." }, 413);
+  let body;
+  try { body = await request.json(); } catch { return json({ error: "A valid JSON body is required." }, 400); }
+  if (body?.event !== "story.created" || !body.story || typeof body.story !== "object") {
+    return json({ error: "Expected a story.created event with a story object." }, 400);
+  }
+  const incoming = body.story;
+  const engineId = String(incoming.id || "").trim();
+  const title = String(incoming.title || "").trim().slice(0, 180);
+  const summary = String(incoming.summary || "").trim().slice(0, 900);
+  const fullStory = String(incoming.full_story || incoming.body || "").trim().slice(0, 20000);
+  const slug = String(incoming.category_slug || "");
+  if (!engineId || engineId.length > 100 || !title || !summary || !fullStory || !PROGRAMS[slug]) {
+    return json({ error: "Story must include a valid ID, supported category, title, summary and full text." }, 400);
+  }
+  const D = db(env);
+  const stories = await readStories(D);
+  const existing = stories.find(item => item.source_engine_id === engineId);
+  if (existing) return json({ ok: true, duplicate: true, story_id: existing.id, status: existing.status }, 200);
+
+  const category = PROGRAMS[slug];
+  const media = Array.isArray(incoming.media) ? { sources: incoming.media.slice(0, 20) } : (incoming.media && typeof incoming.media === "object" ? incoming.media : { sources: [] });
+  const story = {
+    id: crypto.randomUUID(),
+    source_engine_id: engineId,
+    source_delivery_id: String(body.delivery_id || "").slice(0, 120),
+    source_system: "GDOF Story Engine",
+    category_slug: slug,
+    program: category.number,
+    generation_mode: "story_engine",
+    title,
+    summary,
+    body: fullStory,
+    full_story: fullStory,
+    media,
+    external_reference_url: String(incoming.external_reference_url || "").slice(0, 1000),
+    research_sources: (Array.isArray(incoming.media) ? incoming.media : []).filter(item => item && item.url).slice(0, 20).map(item => ({
+      title: String(item.title || "").slice(0, 240),
+      url: String(item.url || "").slice(0, 1000),
+      date: String(item.published_at || "").slice(0, 40),
+      source: String(item.publisher || "").slice(0, 180)
+    })),
+    status: "PENDING_APPROVAL",
+    published: false,
+    created_at: new Date().toISOString(),
+    approved_at: null,
+    created_by: "GDOF Story Engine"
+  };
+  stories.unshift(story);
+  await writeStories(D, stories);
+  await audit(env, "story-engine@integration", "story.received", engineId + " · " + title);
+  return json({ ok: true, story_id: story.id, status: "PENDING_APPROVAL" }, 201);
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
+    if (url.pathname === "/api/story-ingest") {
+      try { return await receiveStoryEngineStory(request, env); }
+      catch (error) { return json({ error: error.message || "Unable to receive story." }, 503); }
+    }
     if (url.pathname.startsWith("/api/admin/")) {
       try { return await adminApi(request,env,url); }
       catch (error) { return json({error:error.message||"Admin service unavailable."},503); }
