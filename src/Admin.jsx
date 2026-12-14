@@ -61,7 +61,7 @@ export default function Admin() {
   const [mediaFiles, setMediaFiles] = useState([]);
   const [mediaBusy, setMediaBusy] = useState(false);
   const [stories, setStories] = useState([]);
-  const [storyForm, setStoryForm] = useState({id:"",program:"1",title:"",summary:"",body:"",imageUrl:"",imageAlt:"",caption:"",publishedAt:new Date().toISOString().slice(0,10),published:false});
+  const [storyForm, setStoryForm] = useState({id:"",program:"1",title:"",summary:"",body:"",imageUrl:"",imageAlt:"",caption:"",images:[],publishedAt:new Date().toISOString().slice(0,10),published:false});
   const [storyBusy, setStoryBusy] = useState(false);
   const [directorySettings,setDirectorySettings]=useState({categories:{},items:{},disclaimerVisible:true});
   const [directoryBusy,setDirectoryBusy]=useState(false);
@@ -153,32 +153,48 @@ export default function Admin() {
   const editPartnership=item=>{setPartnerForm({...item});window.scrollTo({top:0,behavior:"smooth"});};
   const deletePartnership=async id=>{if(!window.confirm("Delete this partner/grant record?"))return;setPartnerBusy(true);try{const next=partnerships.filter(x=>x.id!==id);const result=await api("/api/admin/partnerships",{method:"PUT",body:JSON.stringify({partnerships:next})});setPartnerships(result.partnerships||next);setNotice("Partnership record deleted.");}catch(err){setNotice(err.message);}finally{setPartnerBusy(false);}};
   const uploadStoryImage = async e => {
-    const file=e.target.files?.[0]; if(!file) return;
+    const files=Array.from(e.target.files||[]); if(!files.length) return;
     setStoryBusy(true); setNotice("");
     try {
-      const form=new FormData(); form.append("file",file);
-      const response=await fetch("/api/admin/media",{method:"POST",credentials:"same-origin",body:form});
-      const result=await response.json().catch(()=>({}));
-      if(!response.ok) throw new Error(result.error||"Image upload failed.");
-      setStoryForm(current=>({...current,imageUrl:result.file.url,imageAlt:current.imageAlt||file.name.replace(/\.[^.]+$/,"").replace(/[-_]/g," ")}));
+      const uploaded=[];
+      for(const file of files){
+        const form=new FormData(); form.append("file",file);
+        const response=await fetch("/api/admin/media",{method:"POST",credentials:"same-origin",body:form});
+        const result=await response.json().catch(()=>({}));
+        if(!response.ok) throw new Error(result.error||("Image upload failed: "+file.name));
+        uploaded.push({url:result.file.url,alt:file.name.replace(/\\.[^.]+$/,"").replace(/[-_]/g," "),caption:""});
+      }
+      setStoryForm(current=>{const images=[...(current.images||[]),...uploaded];return {...current,images,imageUrl:images[0]?.url||"",imageAlt:images[0]?.alt||"",caption:images[0]?.caption||""};});
       await loadMedia();
-      setNotice("Image uploaded and saved in the Media Library, and attached to this story.");
+      setNotice(uploaded.length+" image"+(uploaded.length===1?"":"s")+" uploaded and attached to this story.");
     } catch(err) { setNotice(err.message); }
     finally { setStoryBusy(false); e.target.value=""; }
   };
+  const toggleStoryLibraryImage = file => {
+    setStoryForm(current=>{
+      const images=current.images||[];
+      const exists=images.some(image=>image.url===file.url);
+      const next=exists?images.filter(image=>image.url!==file.url):[...images,{url:file.url,alt:file.key.split("/").pop().replace(/[-_]/g," "),caption:""}];
+      return {...current,images:next,imageUrl:next[0]?.url||"",imageAlt:next[0]?.alt||"",caption:next[0]?.caption||""};
+    });
+  };
+  const updateStoryImage = (index,field,value) => setStoryForm(current=>{
+    const images=(current.images||[]).map((image,i)=>i===index?{...image,[field]:value}:image);
+    return {...current,images,imageUrl:images[0]?.url||"",imageAlt:images[0]?.alt||"",caption:images[0]?.caption||""};
+  });
   const saveStory = async e => {
     e.preventDefault(); setStoryBusy(true); setNotice("");
     try {
-      const item={...storyForm,id:storyForm.id||crypto.randomUUID()};
+      const images=(storyForm.images||[]).filter(image=>image&&image.url).slice(0,12); const item={...storyForm,images,imageUrl:images[0]?.url||storyForm.imageUrl||"",imageAlt:images[0]?.alt||storyForm.imageAlt||"",caption:images[0]?.caption||storyForm.caption||"",id:storyForm.id||crypto.randomUUID()};
       const next=storyForm.id?stories.map(x=>x.id===storyForm.id?item:x):[item,...stories];
       const result=await api("/api/admin/stories",{method:"PUT",body:JSON.stringify({stories:next})});
       setStories(result.stories||next);
-      setStoryForm({id:"",program:"1",title:"",summary:"",body:"",imageUrl:"",imageAlt:"",caption:"",publishedAt:new Date().toISOString().slice(0,10),published:false});
+      setStoryForm({id:"",program:"1",title:"",summary:"",body:"",imageUrl:"",imageAlt:"",caption:"",images:[],publishedAt:new Date().toISOString().slice(0,10),published:false});
       setNotice(item.published?"Story published successfully.":"Story saved as a draft.");
     } catch(err) { setNotice(err.message); }
     finally { setStoryBusy(false); }
   };
-  const editStory = story => { setStoryForm({...story}); window.scrollTo({top:0,behavior:"smooth"}); };
+  const editStory = story => { const images=Array.isArray(story.images)&&story.images.length?story.images:(story.imageUrl?[{url:story.imageUrl,alt:story.imageAlt||story.title,caption:story.caption||""}]:[]); setStoryForm({...story,images}); window.scrollTo({top:0,behavior:"smooth"}); };
   const deleteStory = async id => {
     if(!window.confirm("Delete this program story?")) return;
     setStoryBusy(true);
@@ -288,10 +304,10 @@ export default function Admin() {
       <label>Story title<input required maxLength="180" value={storyForm.title} onChange={e=>setStoryForm({...storyForm,title:e.target.value})} placeholder="e.g. Supporting young entrepreneurs through mobility"/></label>
       <label>Short summary<textarea required rows="2" maxLength="900" value={storyForm.summary} onChange={e=>setStoryForm({...storyForm,summary:e.target.value})} placeholder="A short introduction visitors will see before opening the story."/></label>
       <label>Full story<textarea required rows="7" maxLength="20000" value={storyForm.body} onChange={e=>setStoryForm({...storyForm,body:e.target.value})} placeholder="Describe the activity, its purpose, participants and verified outcomes."/></label>
-      <div className="story-image-upload"><h3>Story photograph</h3>{storyForm.imageUrl&&<img src={storyForm.imageUrl} alt={storyForm.imageAlt||"Story preview"}/>}<label className="media-upload-button">＋ Upload photograph<input type="file" accept="image/jpeg,image/png,image/webp,image/gif" onChange={uploadStoryImage} disabled={storyBusy}/></label><p className="admin-help">The photograph uploads directly to R2 and appears in your Media Library automatically. JPG, PNG, WebP or GIF; maximum 8 MB.</p><label>Or choose an existing Media Library image<select value={storyForm.imageUrl} onChange={e=>setStoryForm({...storyForm,imageUrl:e.target.value})}><option value="">No image selected</option>{mediaFiles.map(file=><option key={file.key} value={file.url}>{file.key.split("/").pop()}</option>)}</select></label><label>Image description (alt text)<input value={storyForm.imageAlt} onChange={e=>setStoryForm({...storyForm,imageAlt:e.target.value})} placeholder="Describe what the photograph shows"/></label><label>Photo caption<input value={storyForm.caption} onChange={e=>setStoryForm({...storyForm,caption:e.target.value})} placeholder="Optional caption"/></label></div>
+      <div className="story-image-upload"><h3>Story photographs</h3><p className="admin-help">Add up to 12 photographs. They will be placed at regular intervals throughout the published story.</p><label className="media-upload-button">＋ Upload photographs<input type="file" accept="image/jpeg,image/png,image/webp,image/gif" multiple onChange={uploadStoryImage} disabled={storyBusy}/></label><p className="admin-help">Images upload to R2 and are added to the Media Library automatically. JPG, PNG, WebP or GIF; maximum 8 MB each.</p><h4>Choose from Media Library</h4><div className="story-library-picker">{mediaFiles.filter(file=>file.mediaType!=="video").map(file=><label className="story-library-option" key={file.key}><input type="checkbox" checked={(storyForm.images||[]).some(image=>image.url===file.url)} onChange={()=>toggleStoryLibraryImage(file)}/><img src={file.url} alt=""/><span>{file.key.split("/").pop()}</span></label>)}</div><h4>Selected photographs ({(storyForm.images||[]).length}/12)</h4>{(storyForm.images||[]).map((image,index)=><div className="story-image-item" key={image.url+index}><img src={image.url} alt={image.alt||"Selected story photograph"}/><div><label>Image description (alt text)<input value={image.alt||""} onChange={e=>updateStoryImage(index,"alt",e.target.value)} placeholder="Describe this photograph"/></label><label>Photo caption<input value={image.caption||""} onChange={e=>updateStoryImage(index,"caption",e.target.value)} placeholder="Optional caption"/></label><button type="button" className="admin-danger" onClick={()=>setStoryForm(current=>{const images=(current.images||[]).filter((_,i)=>i!==index);return {...current,images,imageUrl:images[0]?.url||"",imageAlt:images[0]?.alt||"",caption:images[0]?.caption||""};})}>Remove image</button></div></div>)}</div>
       <label>Activity / publication date<input type="date" value={storyForm.publishedAt} onChange={e=>setStoryForm({...storyForm,publishedAt:e.target.value})}/></label>
       <p className="admin-help">New and edited stories are saved as drafts for Super Admin review. Only a Super Admin can approve and publish them from the Pending Approval tab.</p>
-      <div className="story-actions"><button disabled={storyBusy}>{storyBusy?"Saving…":storyForm.id?"Save story changes":"Save program story"}</button>{storyForm.id&&<button type="button" className="admin-secondary" onClick={()=>setStoryForm({id:"",program:"1",title:"",summary:"",body:"",imageUrl:"",imageAlt:"",caption:"",publishedAt:new Date().toISOString().slice(0,10),published:false})}>Cancel edit</button>}</div>
+      <div className="story-actions"><button disabled={storyBusy}>{storyBusy?"Saving…":storyForm.id?"Save story changes":"Save program story"}</button>{storyForm.id&&<button type="button" className="admin-secondary" onClick={()=>setStoryForm({id:"",program:"1",title:"",summary:"",body:"",imageUrl:"",imageAlt:"",caption:"",images:[],publishedAt:new Date().toISOString().slice(0,10),published:false})}>Cancel edit</button>}</div>
     </form>
     <h2>Existing program stories ({stories.length})</h2>
     {stories.length===0?<p className="admin-muted">No stories yet. Add your first story above.</p>:<div className="admin-table-wrap"><table><thead><tr><th>Story</th><th>Program</th><th>Status</th><th>Actions</th></tr></thead><tbody>{stories.map(story=><tr key={story.id}><td><b>{story.title}</b><small>{story.publishedAt||"No date"}</small></td><td>{["Food Security","Education","Youth Entrepreneurship","Employment","Community Development","Emergency Relief","Animal Rescue"][Number(story.program)-1]}</td><td>{story.published?"Published":"Draft"}</td><td><div className="story-actions"><button type="button" className="admin-secondary" onClick={()=>editStory(story)}>Edit</button><button type="button" className="admin-danger" onClick={()=>deleteStory(story.id)} disabled={storyBusy}>Delete</button></div></td></tr>)}</tbody></table></div>}
