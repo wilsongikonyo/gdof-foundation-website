@@ -153,7 +153,7 @@ export default function Admin() {
   const editPartnership=item=>{setPartnerForm({...item});window.scrollTo({top:0,behavior:"smooth"});};
   const deletePartnership=async id=>{if(!window.confirm("Delete this partner/grant record?"))return;setPartnerBusy(true);try{const next=partnerships.filter(x=>x.id!==id);const result=await api("/api/admin/partnerships",{method:"PUT",body:JSON.stringify({partnerships:next})});setPartnerships(result.partnerships||next);setNotice("Partnership record deleted.");}catch(err){setNotice(err.message);}finally{setPartnerBusy(false);}};
   const uploadStoryImage = async e => {
-    const files=Array.from(e.target.files||[]); if(!files.length) return;
+    const files=Array.from(e.target.files||[]); if(!files.length) return; if((storyForm.images||[]).length+files.length>12){setNotice("A story can contain up to 12 photographs.");e.target.value="";return;}
     setStoryBusy(true); setNotice("");
     try {
       const uploaded=[];
@@ -162,7 +162,7 @@ export default function Admin() {
         const response=await fetch("/api/admin/media",{method:"POST",credentials:"same-origin",body:form});
         const result=await response.json().catch(()=>({}));
         if(!response.ok) throw new Error(result.error||("Image upload failed: "+file.name));
-        uploaded.push({url:result.file.url,alt:file.name.replace(/\\.[^.]+$/,"").replace(/[-_]/g," "),caption:""});
+        uploaded.push({url:result.file.url,alt:file.name.replace(/\.[^.]+$/,"").replace(/[-_]/g," "),caption:""});
       }
       setStoryForm(current=>{const images=[...(current.images||[]),...uploaded];return {...current,images,imageUrl:images[0]?.url||"",imageAlt:images[0]?.alt||"",caption:images[0]?.caption||""};});
       await loadMedia();
@@ -174,7 +174,7 @@ export default function Admin() {
     setStoryForm(current=>{
       const images=current.images||[];
       const exists=images.some(image=>image.url===file.url);
-      const next=exists?images.filter(image=>image.url!==file.url):[...images,{url:file.url,alt:file.key.split("/").pop().replace(/[-_]/g," "),caption:""}];
+      if(!exists&&images.length>=12){setNotice("A story can contain up to 12 photographs.");return current;} const next=exists?images.filter(image=>image.url!==file.url):[...images,{url:file.url,alt:file.key.split("/").pop().replace(/[-_]/g," "),caption:""}];
       return {...current,images:next,imageUrl:next[0]?.url||"",imageAlt:next[0]?.alt||"",caption:next[0]?.caption||""};
     });
   };
