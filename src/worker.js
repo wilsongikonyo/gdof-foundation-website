@@ -577,6 +577,7 @@ async function adminApi(request, env, url) {
         title:String(item.title||"").trim().slice(0,180),
         summary:String(item.summary||"").trim().slice(0,900),
         body:String(item.body||"").trim().slice(0,20000),
+        images:(Array.isArray(item.images)?item.images:[]).filter(image=>image&&typeof image.url==="string"&&image.url.startsWith("/media/uploads/")).slice(0,12).map(image=>({url:String(image.url).slice(0,500),alt:String(image.alt||"").slice(0,250),caption:String(image.caption||"").slice(0,500)})),
         imageUrl:String(item.imageUrl||"").trim().slice(0,500),
         imageAlt:String(item.imageAlt||"").trim().slice(0,250),
         caption:String(item.caption||"").trim().slice(0,500),
@@ -587,6 +588,9 @@ published:false,
       };
       if (!/^[1-7]$/.test(story.program) || !story.title || !story.summary || !story.body) return json({error:"Each story needs a program, title, summary and full story."},400);
       if (story.imageUrl && !story.imageUrl.startsWith("/media/uploads/")) return json({error:"Story images must be selected from the GDOF Media Library."},400);
+      if(story.images.some(image=>!image.url.startsWith("/media/uploads/"))) return json({error:"Story images must be selected from the GDOF Media Library."},400);
+      if(!story.images.length&&story.imageUrl) story.images=[{url:story.imageUrl,alt:story.imageAlt,caption:story.caption}];
+      if(story.images.length){story.imageUrl=story.images[0].url;story.imageAlt=story.images[0].alt;story.caption=story.images[0].caption;}
       stories.push(story);
     }
     const aiStories=existing.filter(x=>x.generation_mode);
